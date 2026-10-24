@@ -24,7 +24,7 @@ const prismaMock = vi.hoisted(() => ({
   productGroup: { findMany: vi.fn() },
   customer: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
   order: { count: vi.fn(), create: vi.fn(), update: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
-  iikoApiLog: { create: vi.fn() },
+  iikoApiLog: { create: vi.fn(), deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
   user: { findUnique: vi.fn() },
   $disconnect: vi.fn()
 }));

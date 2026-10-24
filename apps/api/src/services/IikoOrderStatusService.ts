@@ -57,7 +57,8 @@ export class IikoOrderStatusService {
       const response = await this.client.post<IikoOrderStatusResponse>(
         "/1/order/by_id",
         request as unknown as Record<string, unknown>,
-        "iiko.order.status.check"
+        "iiko.order.status.check",
+        { logSuccess: false }
       );
       
       console.log(`[CHECK_STATUS] Response for order ${orderId}:`, JSON.stringify(response));
@@ -393,6 +394,11 @@ export class IikoOrderStatusService {
    * Check and update status for all orders that need checking
    */
   async checkPendingOrders(): Promise<void> {
+    // Не опрашиваем заказы старше ORDER_STATUS_MAX_AGE_HOURS — иначе заказы,
+    // чей статус не сходится (например, удалённые в iiko напрямую), polled бы вечно
+    const maxAgeMs = env.ORDER_STATUS_MAX_AGE_HOURS * 60 * 60 * 1000;
+    const minCreatedAt = new Date(Date.now() - maxAgeMs);
+
     const pendingOrders = await prisma.order.findMany({
       where: {
         OR: [
@@ -400,14 +406,15 @@ export class IikoOrderStatusService {
           { status: OrderStatus.CREATED },
           { status: OrderStatus.UNKNOWN }
         ],
-        iikoOrderId: { not: null }
+        iikoOrderId: { not: null },
+        createdAt: { gte: minCreatedAt }
       },
       include: {
         organization: true
       }
     });
 
-    console.log(`[CHECK_PENDING] Found ${pendingOrders?.length || 0} orders to check`);
+    console.log(`[CHECK_PENDING] Found ${pendingOrders?.length || 0} orders to check (created after ${minCreatedAt.toISOString()})`);
     if (pendingOrders?.length) {
       pendingOrders.forEach(o => console.log(`[CHECK_PENDING] - Order ${o.id} (iiko: ${o.iikoOrderId}, status: ${o.status}, org: ${o.organization?.iikoId})`));
     }
@@ -439,12 +446,28 @@ export class IikoOrderStatusService {
 
     console.log(`Starting order status check every ${intervalMinutes} minutes`);
 
+    let running = false;
+    const run = async () => {
+      // Проход может длиться дольше интервала — не запускаем новый, пока идёт предыдущий,
+      // иначе запуски накладываются и множат запросы к iiko
+      if (running) {
+        console.log("[CHECK_PENDING] Previous run still in progress, skipping");
+        return;
+      }
+      running = true;
+      try {
+        await this.checkPendingOrders();
+      } finally {
+        running = false;
+      }
+    };
+
     // Run immediately
-    this.checkPendingOrders().catch(console.error);
+    run().catch(console.error);
 
     // Then run on interval
     return setInterval(() => {
-      this.checkPendingOrders().catch(console.error);
+      run().catch(console.error);
     }, intervalMs);
   }
 

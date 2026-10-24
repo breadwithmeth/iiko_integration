@@ -7,6 +7,11 @@ import { Prisma } from "@prisma/client";
 
 type JsonObject = Record<string, unknown>;
 
+export interface IikoRequestOptions {
+  /** Не логировать успешные ответы (для высокочастотных рутинных вызовов). Ошибки логируются всегда */
+  logSuccess?: boolean;
+}
+
 export class IikoHttpError extends Error {
   constructor(
     message: string,
@@ -20,11 +25,11 @@ export class IikoHttpError extends Error {
 export class IikoHttpClient {
   constructor(private readonly auth: IikoAuthService) {}
 
-  async post<T>(path: string, body: JsonObject, event: string): Promise<T> {
-    return this.request<T>("POST", path, body, event);
+  async post<T>(path: string, body: JsonObject, event: string, options?: IikoRequestOptions): Promise<T> {
+    return this.request<T>("POST", path, body, event, options);
   }
 
-  private async request<T>(method: string, path: string, body: JsonObject, event: string): Promise<T> {
+  private async request<T>(method: string, path: string, body: JsonObject, event: string, options?: IikoRequestOptions): Promise<T> {
     let token = await this.auth.getToken();
     let didRefresh = false;
 
@@ -43,19 +48,23 @@ export class IikoHttpClient {
       const data = text ? (JSON.parse(text) as unknown) : {};
       const correlationId = typeof data === "object" && data ? String((data as JsonObject).correlationId ?? "") : undefined;
 
-      await prisma.iikoApiLog.create({
-        data: {
-          event,
-          method,
-          path,
-          httpStatus: response.status,
-          latencyMs: Date.now() - started,
-          correlationId,
-          requestBody: sanitize(body) as Prisma.InputJsonObject,
-          responseBody: response.ok ? (sanitize(data) as Prisma.InputJsonObject) : undefined,
-          errorBody: response.ok ? undefined : (sanitize(data) as Prisma.InputJsonObject)
-        }
-      });
+      // Успешные ответы логируем только для "важных" событий (по умолчанию),
+      // чтобы рутинные вызовы не раздували таблицу лога. Ошибки — всегда.
+      if (response.ok || options?.logSuccess !== false) {
+        await prisma.iikoApiLog.create({
+          data: {
+            event,
+            method,
+            path,
+            httpStatus: response.status,
+            latencyMs: Date.now() - started,
+            correlationId,
+            requestBody: sanitize(body) as Prisma.InputJsonObject,
+            responseBody: response.ok ? (sanitize(data) as Prisma.InputJsonObject) : undefined,
+            errorBody: response.ok ? undefined : (sanitize(data) as Prisma.InputJsonObject)
+          }
+        });
+      }
 
       if (response.ok) {
         return data as T;

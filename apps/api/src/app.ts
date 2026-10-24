@@ -42,6 +42,20 @@ export async function buildApp() {
   // Start scheduled order status checking (every 5 minutes by default)
   const checkInterval = parseInt(String(env.ORDER_STATUS_CHECK_INTERVAL_MINUTES), 10) || 5;
   orderStatusService.startScheduledCheck(checkInterval);
+
+  // Periodic cleanup of old API log entries (default retention: 30 days)
+  const retentionMs = env.API_LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  const cleanupOldApiLog = async () => {
+    try {
+      await prisma.iikoApiLog.deleteMany({
+        where: { createdAt: { lt: new Date(Date.now() - retentionMs) } }
+      });
+    } catch (err) {
+      app.log.error(err, "Failed to clean up old IikoApiLog entries");
+    }
+  };
+  cleanupOldApiLog();
+  setInterval(cleanupOldApiLog, 24 * 60 * 60 * 1000);
   
   // Store service on app for potential cleanup
   app.decorate("orderStatusService", orderStatusService);
