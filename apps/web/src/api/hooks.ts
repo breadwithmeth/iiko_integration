@@ -8,6 +8,7 @@ export interface DirectoryItem {
   iikoId: string;
   name: string;
   kind?: string;
+  orderServiceType?: string | null;
   rawData?: unknown;
 }
 
@@ -92,7 +93,13 @@ export function useOrders(filters: URLSearchParams) {
 }
 
 export function useOrder(id?: string) {
-  return useQuery({ queryKey: ["orders", id], queryFn: () => api<OrderDto>(`/api/orders/${id}`), enabled: Boolean(id) });
+  return useQuery({
+    queryKey: ["orders", id],
+    queryFn: () => api<OrderDto>(`/api/orders/${id}`),
+    enabled: Boolean(id),
+    // Пока касса не подтвердила заказ, ждём итоговый статус
+    refetchInterval: (query) => (query.state.data?.status === "SUBMITTING" ? 5000 : false)
+  });
 }
 
 export function useCancelOrder() {
@@ -294,6 +301,10 @@ export interface OrderDto {
   operator: { name: string };
   organization: { name: string; iikoId: string };
   terminalGroup: { name: string; iikoId: string };
-  orderType?: { name: string; iikoId: string } | null;
+  orderType?: { name: string; iikoId: string; orderServiceType?: string | null } | null;
+  iikoStatus?: string | null;
+  requestPayload?: {
+    order?: { deliveryPoint?: { address?: { line1?: string; flat?: string; entrance?: string; floor?: string; doorphone?: string }; comment?: string } };
+  } | null;
   paymentType?: { name: string; iikoId: string; kind: string } | null;
 }

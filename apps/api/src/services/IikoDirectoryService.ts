@@ -55,7 +55,8 @@ export class IikoDirectoryService {
 
   async syncTerminalGroups(organizationIikoId = env.IIKO_ORGANIZATION_ID) {
     const organization = await this.requireOrganization(organizationIikoId);
-    const data = await this.client.post<{ terminalGroups?: Array<{ organizationId: string; items?: JsonRecord[]; terminalGroups?: JsonRecord[] }> }>(
+    type TerminalGroupEntry = { organizationId: string; items?: JsonRecord[]; terminalGroups?: JsonRecord[] };
+    const data = await this.client.post<{ terminalGroups?: TerminalGroupEntry[]; terminalGroupsInSleep?: TerminalGroupEntry[] }>(
       "/1/terminal_groups",
       { organizationIds: [organization.iikoId], includeDisabled: true, returnExternalData: [] },
       "iiko.terminal_groups"
@@ -82,7 +83,18 @@ export class IikoDirectoryService {
         }
       });
     }
-    return prisma.terminalGroup.findMany({ where: { organizationId: organization.id }, orderBy: { name: "asc" } });
+
+    // Кассы, которых больше нет в ответе iiko, скрываем: заказы на них отклоняются.
+    // Спящие кассы не трогаем. Если iiko не вернул ни одной кассы, ничего не скрываем.
+    if (groups.length) {
+      const sleeping = data.terminalGroupsInSleep?.flatMap((entry) => entry.items ?? entry.terminalGroups ?? []) ?? [];
+      const knownIds = [...groups, ...sleeping].map((group) => String(group.id));
+      await prisma.terminalGroup.updateMany({
+        where: { organizationId: organization.id, iikoId: { notIn: knownIds }, disabled: false },
+        data: { disabled: true }
+      });
+    }
+    return prisma.terminalGroup.findMany({ where: { organizationId: organization.id, disabled: false }, orderBy: { name: "asc" } });
   }
 
 async syncOrderTypes(organizationIikoId = env.IIKO_ORGANIZATION_ID) {

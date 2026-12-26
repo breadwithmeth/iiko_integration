@@ -35,7 +35,7 @@ export function OrdersPage() {
         <input placeholder="№ заказа" value={filters.externalNumber} onChange={(event) => setFilters({ ...filters, externalNumber: event.target.value })} />
         <select value={filters.status} onChange={(event) => setFilters({ ...filters, status: event.target.value })}>
           <option value="">Все статусы</option>
-          {["DRAFT", "SUBMITTING", "CREATED", "FAILED", "UNKNOWN", "CANCELLED"].map((status) => <option key={status}>{status}</option>)}
+          {["DRAFT", "SUBMITTING", "CREATED", "CLOSED", "FAILED", "UNKNOWN", "CANCELLED"].map((status) => <option key={status}>{status}</option>)}
         </select>
         <button className="secondary-button">Фильтр</button>
       </form>

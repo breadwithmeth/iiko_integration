@@ -2,6 +2,7 @@ import { Prisma, OrderStatus } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { calculateTotal } from "../../lib/money.js";
+import { isCourierDelivery, isDelivery, isSupportedOrderType } from "../../lib/orderType.js";
 import { normalizePhone } from "../../lib/phone.js";
 import { prisma } from "../../lib/prisma.js";
 import { IikoAuthService } from "../../services/IikoAuthService.js";
@@ -29,6 +30,16 @@ const itemSchema = z.object({
   modifiers: z.array(modifierSchema).optional()
 });
 
+// Ограничения длины — из спецификации iiko (/deliveries/create)
+const deliveryAddressSchema = z.object({
+  line1: z.string().trim().min(1, "Укажите адрес доставки").max(250, "Адрес длиннее 250 символов"),
+  flat: z.string().trim().max(10, "Квартира: не больше 10 символов").optional(),
+  entrance: z.string().trim().max(10, "Подъезд: не больше 10 символов").optional(),
+  floor: z.string().trim().max(10, "Этаж: не больше 10 символов").optional(),
+  doorphone: z.string().trim().max(10, "Домофон: не больше 10 символов").optional(),
+  comment: z.string().trim().max(500, "Комментарий курьеру: не больше 500 символов").optional()
+});
+
 const createOrderSchema = z.object({
   idempotencyKey: z.string().uuid().optional(),
   organizationId: z.string().min(1),
@@ -39,11 +50,13 @@ const createOrderSchema = z.object({
   paymentTypeKind: z.string().min(1),
   customer: z.object({
     phone: z.string().min(3),
-    firstName: z.string().optional(),
+    // iiko отклоняет заказ без имени гостя
+    firstName: z.string({ required_error: "Укажите имя гостя" }).trim().min(1, "Укажите имя гостя"),
     lastName: z.string().optional(),
     email: z.string().email().optional().or(z.literal("")),
     comment: z.string().optional()
   }),
+  deliveryAddress: deliveryAddressSchema.optional(),
   items: z.array(itemSchema).min(1)
 });
 
@@ -101,6 +114,19 @@ export async function orderRoutes(app: FastifyInstance) {
       return reply.code(400).send({ message: "Organization, terminal group, order type or payment type is not synchronized" });
     }
 
+    if (terminalGroup.disabled) {
+      return reply.code(400).send({ message: `Касса «${terminalGroup.name}» отключена в iiko: выберите другую` });
+    }
+
+    if (!isSupportedOrderType(orderType.orderServiceType)) {
+      return reply.code(400).send({ message: `Тип заказа «${orderType.name}» не подходит: выберите другой` });
+    }
+    const delivery = isDelivery(orderType.orderServiceType);
+    const courier = isCourierDelivery(orderType.orderServiceType);
+    if (courier && !input.deliveryAddress) {
+      return reply.code(400).send({ message: "Укажите адрес доставки" });
+    }
+
     const products = await prisma.product.findMany({ where: { productId: { in: input.items.map((item) => item.productId) }, deleted: false } });
     if (products.length !== new Set(input.items.map((item) => item.productId)).size) {
   return reply.code(400).send({ message: "One or more products are unavailable" });
@@ -114,10 +140,13 @@ export async function orderRoutes(app: FastifyInstance) {
 	}
 
     const phone = normalizePhone(input.customer.phone);
+    if (delivery && !/^\+\d{8,}$/.test(phone)) {
+      return reply.code(400).send({ message: "Для доставки нужен телефон не короче 8 цифр" });
+    }
     const total = calculateTotal(input.items);
     const orderId = crypto.randomUUID();
     const externalNumber = await nextExternalNumber();
-    const payload = builder.build({
+    const buildInput = {
       orderId,
       externalNumber,
       organizationId: input.organizationId,
@@ -127,7 +156,10 @@ export async function orderRoutes(app: FastifyInstance) {
       customer: { ...input.customer, phone },
       items: input.items,
       payment: { paymentTypeId: input.paymentTypeId, paymentTypeKind: input.paymentTypeKind, sum: total }
-    });
+    };
+    const payload = delivery
+      ? builder.buildDelivery({ ...buildInput, deliveryAddress: courier ? input.deliveryAddress : undefined })
+      : builder.build(buildInput);
 
     const customer = await upsertCustomer(phone, input.customer);
     const order = await prisma.order.create({
@@ -165,7 +197,11 @@ export async function orderRoutes(app: FastifyInstance) {
     });
 
     try {
-      const response = await client.post<IikoOrderCreateResponse>("/1/order/create", payload as unknown as Record<string, unknown>, "iiko.order.create");
+      const response = await client.post<IikoOrderCreateResponse>(
+        delivery ? "/1/deliveries/create" : "/1/order/create",
+        payload as unknown as Record<string, unknown>,
+        delivery ? "iiko.delivery.create" : "iiko.order.create"
+      );
       const creationStatus = response.orderInfo?.creationStatus;
       const status = mapCreationStatus(creationStatus);
       const updated = await prisma.order.update({
@@ -189,8 +225,9 @@ export async function orderRoutes(app: FastifyInstance) {
           .catch(err => console.error(`Background status check failed for order ${updated.id}:`, err));
       }
 
-      // Print bill and close order after creation (only if status is CREATED)
-      if (updated.iikoOrderId && updated.organization?.iikoId && status === "CREATED") {
+      // Print bill and close order after creation (only if status is CREATED).
+      // Доставку не печатаем и не закрываем автоматически: её ещё нужно приготовить и отвезти
+      if (!delivery && updated.iikoOrderId && updated.organization?.iikoId && status === "CREATED") {
         const orgIikoId = updated.organization.iikoId;
         const iikoOrderId = updated.iikoOrderId;
 
@@ -531,7 +568,7 @@ export async function orderRoutes(app: FastifyInstance) {
     const params = z.object({ id: z.string().uuid() }).parse(request.params);
     const order = await prisma.order.findUnique({
       where: { id: params.id },
-      include: { organization: true }
+      include: { organization: true, orderType: true }
     });
 
     if (!order || (request.user.role === "OPERATOR" && order.operatorId !== request.user.sub)) {
@@ -556,7 +593,7 @@ export async function orderRoutes(app: FastifyInstance) {
     const statusService = new IikoOrderStatusService(auth);
 
     try {
-      const cancelResponse = await statusService.cancelOrder(order.iikoOrderId, order.organization.iikoId);
+      const cancelResponse = await statusService.cancelOrder(order.iikoOrderId, order.organization.iikoId, isDelivery(order.orderType?.orderServiceType));
 
       if (!cancelResponse) {
         return reply.code(500).send({ message: "Failed to cancel order: no response from iiko" });
@@ -605,7 +642,7 @@ export async function orderRoutes(app: FastifyInstance) {
     const params = z.object({ id: z.string().uuid() }).parse(request.params);
     const order = await prisma.order.findUnique({
       where: { id: params.id },
-      include: { organization: true }
+      include: { organization: true, orderType: true }
     });
 
     if (!order || (request.user.role === "OPERATOR" && order.operatorId !== request.user.sub)) {
@@ -640,6 +677,7 @@ export async function orderRoutes(app: FastifyInstance) {
         iikoOrderId: order.iikoOrderId,
         organizationId: order.organization.iikoId,
         userId: request.user.sub,
+        delivery: isDelivery(order.orderType?.orderServiceType),
       });
 
       if (!printResult.success && !printResult.response) {
@@ -676,7 +714,7 @@ export async function orderRoutes(app: FastifyInstance) {
     const params = z.object({ id: z.string().uuid() }).parse(request.params);
     const order = await prisma.order.findUnique({
       where: { id: params.id },
-      include: { organization: true }
+      include: { organization: true, orderType: true }
     });
 
     if (!order || (request.user.role === "OPERATOR" && order.operatorId !== request.user.sub)) {
@@ -705,7 +743,7 @@ export async function orderRoutes(app: FastifyInstance) {
       };
       console.log(`[CLOSE_ORDER] Manual request for order ${order.iikoOrderId}:`, JSON.stringify(closeRequest));
 
-      const closeResponse = await statusService.closeOrder(order.iikoOrderId, order.organization.iikoId);
+      const closeResponse = await statusService.closeOrder(order.iikoOrderId, order.organization.iikoId, isDelivery(order.orderType?.orderServiceType));
 
       if (!closeResponse) {
         return reply.code(500).send({ message: "Failed to close order: no response from iiko" });

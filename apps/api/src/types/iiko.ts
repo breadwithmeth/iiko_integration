@@ -102,6 +102,38 @@ export interface IikoOrderCreateRequest {
   };
 }
 
+/** Тело /1/deliveries/create */
+export interface IikoDeliveryCreateRequest {
+  organizationId: string;
+  terminalGroupId: string;
+  order: {
+    id: string;
+    externalNumber: string;
+    phone: string;
+    orderTypeId: string;
+    priceCategoryId?: string;
+    /** Только для курьера; при самовывозе не передаётся */
+    deliveryPoint?: {
+      address: { type: "city"; line1: string; flat?: string; entrance?: string; floor?: string; doorphone?: string };
+      comment?: string;
+    };
+    comment?: string;
+    customer: { type: "regular"; name?: string; surname?: string; email?: string; shouldReceiveOrderStatusNotifications: boolean; gender: string };
+    guests: { count: number };
+    items: IikoOrderItem[];
+    payments: IikoPayment[];
+    chequeAdditionalInfo: { needReceipt: boolean; isInternetPayment: boolean };
+  };
+  createOrderSettings: { checkStopList: boolean };
+}
+
+/** Ответ /1/commands/status */
+export interface IikoCommandStatusResponse {
+  state: "InProgress" | "Success" | "Error";
+  errorReason?: string | null;
+  exception?: { message?: string; [key: string]: unknown } | null;
+}
+
 export interface IikoOrderCreateResponse {
   correlationId: string;
   orderInfo?: {
@@ -147,7 +179,9 @@ export interface IikoOrderStatusResponse {
       code?: string;
       message?: string;
       description?: string;
-    };
+    } | null;
+    /** Данные заказа на кассе; null, пока заказ не создан или если создание не удалось */
+    order?: { status?: string; [key: string]: unknown } | null;
     [key: string]: unknown;
   }>;
 }

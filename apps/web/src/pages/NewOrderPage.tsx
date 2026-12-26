@@ -3,9 +3,12 @@ import { RefreshCcw, Search } from "lucide-react";
 import type { ProductDto } from "@iiko-call-center/shared";
 import { isValidDishOrGoods } from "../utils/product";
 import { ApiError, formatMoney } from "../api/client";
-import { useCreateOrder, useOrderTypes, useOrganizations, usePaymentTypes, useProducts, useSyncMenu, useTerminalGroups, useSyncDirectories } from "../api/hooks";
+import { useCreateOrder, useOrder, useOrderTypes, useOrganizations, usePaymentTypes, useProducts, useSyncMenu, useTerminalGroups, useSyncDirectories } from "../api/hooks";
 import { CartPanel } from "../components/CartPanel";
 import { useCartStore } from "../stores/cartStore";
+
+const SUPPORTED_SERVICE_TYPES = ["Common", "DeliveryByCourier", "DeliveryPickUp"];
+const EMPTY_ADDRESS = { line1: "", flat: "", entrance: "", floor: "", doorphone: "", comment: "" };
 
 export function NewOrderPage() {
   const [organizationId, setOrganizationId] = useState("");
@@ -17,12 +20,18 @@ export function NewOrderPage() {
   const [category, setCategory] = useState<string | undefined>();
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [customer, setCustomer] = useState({ phone: "", firstName: "", lastName: "", email: "", comment: "" });
+  const [address, setAddress] = useState(EMPTY_ADDRESS);
   const [result, setResult] = useState<any>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const organizations = useOrganizations();
   const terminalGroups = useTerminalGroups(organizationId);
   const orderTypes = useOrderTypes(organizationId);
+  // Битые записи справочника без сервиса не показываем
+  const availableOrderTypes = useMemo(
+    () => (orderTypes.data ?? []).filter((item) => item.orderServiceType && SUPPORTED_SERVICE_TYPES.includes(item.orderServiceType)),
+    [orderTypes.data]
+  );
   const paymentTypes = usePaymentTypes(organizationId);
   const products = useProducts(debouncedQuery, category);
   const syncMenu = useSyncMenu();
@@ -44,9 +53,11 @@ export function NewOrderPage() {
 
   useEffect(() => {
     if (!terminalGroupId && terminalGroups.data?.length === 1) setTerminalGroupId(terminalGroups.data[0].iikoId);
-    if (!orderTypeId && orderTypes.data?.[0]) setOrderTypeId(orderTypes.data[0].iikoId);
+    if (!orderTypeId && availableOrderTypes.length) {
+      setOrderTypeId((availableOrderTypes.find((item) => item.orderServiceType === "Common") ?? availableOrderTypes[0]).iikoId);
+    }
     if (!paymentTypeId && paymentTypes.data?.[0]) setPaymentTypeId(paymentTypes.data[0].iikoId);
-  }, [terminalGroupId, orderTypeId, paymentTypeId, terminalGroups.data, orderTypes.data, paymentTypes.data]);
+  }, [terminalGroupId, orderTypeId, paymentTypeId, terminalGroups.data, availableOrderTypes, paymentTypes.data]);
 
   useEffect(() => {
     function onKeyDown(event: globalThis.KeyboardEvent) {
@@ -64,7 +75,8 @@ export function NewOrderPage() {
 
   const productItems = (products.data?.items ?? []).filter(isValidDishOrGoods);
   const paymentType = paymentTypes.data?.find((item) => item.iikoId === paymentTypeId);
-  const canSubmit = Boolean(organizationId && terminalGroupId && orderTypeId && paymentTypeId && customer.phone && items.length && !createOrder.isPending);
+  const isCourier = availableOrderTypes.find((item) => item.iikoId === orderTypeId)?.orderServiceType === "DeliveryByCourier";
+  const canSubmit = Boolean(organizationId && terminalGroupId && orderTypeId && paymentTypeId && customer.phone && customer.firstName.trim() && (!isCourier || address.line1.trim()) && items.length && !createOrder.isPending);
 
   function addProduct(product: ProductDto) {
     add({
@@ -103,9 +115,11 @@ export function NewOrderPage() {
         paymentTypeId,
         paymentTypeKind: paymentType.kind ?? "",
         customer,
+        deliveryAddress: isCourier ? address : undefined,
         items
       });
       setResult(response);
+      setAddress(EMPTY_ADDRESS);
       clear();
     } catch (error) {
       if (error instanceof ApiError) setResult(error.body);
@@ -137,7 +151,7 @@ export function NewOrderPage() {
           </select>
           <select value={orderTypeId} onChange={(event) => setOrderTypeId(event.target.value)}>
             <option value="">Тип заказа</option>
-            {orderTypes.data?.map((item) => <option key={item.iikoId} value={item.iikoId}>{item.name}</option>)}
+            {availableOrderTypes.map((item) => <option key={item.iikoId} value={item.iikoId}>{item.name}</option>)}
           </select>
           <select value={paymentTypeId} onChange={(event) => setPaymentTypeId(event.target.value)}>
             <option value="">Оплата</option>
@@ -149,11 +163,22 @@ export function NewOrderPage() {
 
         <div className="customer-grid">
           <input placeholder="Телефон *" value={customer.phone} onChange={(event) => setCustomer({ ...customer, phone: event.target.value })} />
-          <input placeholder="Имя" value={customer.firstName} onChange={(event) => setCustomer({ ...customer, firstName: event.target.value })} />
+          <input placeholder="Имя *" value={customer.firstName} onChange={(event) => setCustomer({ ...customer, firstName: event.target.value })} />
           <input placeholder="Фамилия" value={customer.lastName} onChange={(event) => setCustomer({ ...customer, lastName: event.target.value })} />
           <input placeholder="Email" value={customer.email} onChange={(event) => setCustomer({ ...customer, email: event.target.value })} />
           <input className="span-2" placeholder="Комментарий клиента" value={customer.comment} onChange={(event) => setCustomer({ ...customer, comment: event.target.value })} />
         </div>
+
+        {isCourier && (
+          <div className="customer-grid">
+            <input className="span-2" maxLength={250} placeholder="Адрес доставки: город, улица, дом *" value={address.line1} onChange={(event) => setAddress({ ...address, line1: event.target.value })} />
+            <input maxLength={10} placeholder="Квартира" value={address.flat} onChange={(event) => setAddress({ ...address, flat: event.target.value })} />
+            <input maxLength={10} placeholder="Подъезд" value={address.entrance} onChange={(event) => setAddress({ ...address, entrance: event.target.value })} />
+            <input maxLength={10} placeholder="Этаж" value={address.floor} onChange={(event) => setAddress({ ...address, floor: event.target.value })} />
+            <input maxLength={10} placeholder="Домофон" value={address.doorphone} onChange={(event) => setAddress({ ...address, doorphone: event.target.value })} />
+            <input className="span-2" maxLength={500} placeholder="Комментарий курьеру" value={address.comment} onChange={(event) => setAddress({ ...address, comment: event.target.value })} />
+          </div>
+        )}
 
         <div className="search-row">
           <Search size={18} />
@@ -181,16 +206,28 @@ export function NewOrderPage() {
 }
 
 function OrderResult({ result, total, onNew }: { result: any; total: number; onNew: () => void }) {
-  const created = result.status === "CREATED";
+  // Первый ответ iiko — обычно InProgress, итог приходит позже
+  const latest = useOrder(result.id).data;
+  const order = latest ? { ...result, ...latest } : result;
+  const created = order.status === "CREATED" || order.status === "CLOSED";
+  const pending = order.status === "SUBMITTING";
+  const title = created
+    ? "Заказ успешно создан"
+    : pending
+      ? "Заказ отправлен, ждём подтверждения кассы (до 5 минут)"
+      : order.status === "UNKNOWN"
+        ? "Результат неизвестен: проверьте заказ в iiko, прежде чем создавать новый"
+        : "Не удалось создать заказ";
+  const errorText = order.errorMessage ?? order.issues?.[0]?.message ?? order.message;
   return (
-    <div className={created ? "result-box success" : "result-box error"}>
-      <h2>{created ? "Заказ успешно создан" : "Не удалось создать заказ"}</h2>
-      <p>№ {result.externalNumber}</p>
-      {result.iikoOrderId && <p>iiko Order ID: {result.iikoOrderId}</p>}
-      {result.correlationId && <p>Correlation ID: {result.correlationId}</p>}
-      <p>Статус: {result.status}</p>
-      <p>Сумма: {formatMoney(result.total ?? total)}</p>
-      {result.errorMessage && <p>Ошибка: {result.errorMessage}</p>}
+    <div className={`result-box ${created ? "success" : pending ? "pending" : "error"}`}>
+      <h2>{title}</h2>
+      {order.externalNumber && <p>№ {order.externalNumber}</p>}
+      {order.iikoOrderId && <p>iiko Order ID: {order.iikoOrderId}</p>}
+      {order.correlationId && <p>Correlation ID: {order.correlationId}</p>}
+      {order.status && <p>Статус: {order.status}</p>}
+      <p>Сумма: {formatMoney(order.total ?? total)}</p>
+      {errorText && <p>Ошибка: {errorText}</p>}
       <button className="secondary-button" onClick={onNew}>Новый заказ</button>
     </div>
   );

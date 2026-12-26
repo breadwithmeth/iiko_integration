@@ -394,6 +394,10 @@ button:disabled {
   border-color: #2e8b57;
 }
 
+.result-box.pending {
+  border-color: #c58a1b;
+}
+
 .result-box.error {
   border-color: #b84040;
 }

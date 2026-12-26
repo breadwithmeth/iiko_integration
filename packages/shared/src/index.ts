@@ -27,6 +27,16 @@ export interface CustomerInput {
   comment?: string;
 }
 
+/** Адрес курьерской доставки; line1 — населённый пункт, улица и дом */
+export interface DeliveryAddress {
+  line1: string;
+  flat?: string;
+  entrance?: string;
+  floor?: string;
+  doorphone?: string;
+  comment?: string;
+}
+
 export interface CreateOrderInput {
   organizationId: string;
   terminalGroupId: string;
@@ -34,6 +44,7 @@ export interface CreateOrderInput {
   paymentTypeId: string;
   paymentTypeKind: string;
   customer: CustomerInput;
+  deliveryAddress?: DeliveryAddress;
   items: CartItem[];
 }
 

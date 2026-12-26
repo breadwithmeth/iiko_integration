@@ -14,25 +14,34 @@ export function OrderDetailsPage() {
   const canPrintBill = data?.iikoOrderId && data?.status === "CREATED";
   const canCloseOrder = data?.iikoOrderId && (data?.status === "CREATED" || data?.status === "CLOSED");
 
+  const actionError = cancelOrder.error ?? printBill.error ?? closeOrder.error;
+  const deliveryPoint = data?.requestPayload?.order?.deliveryPoint;
+  const address = deliveryPoint?.address;
+  const addressText = [
+    address?.line1,
+    address?.flat && `кв. ${address.flat}`,
+    address?.entrance && `подъезд ${address.entrance}`,
+    address?.floor && `этаж ${address.floor}`,
+    address?.doorphone && `домофон ${address.doorphone}`
+  ].filter(Boolean).join(", ");
+
   const handleCancel = async () => {
     if (!id) return;
     const confirmed = window.confirm("Вы уверены, что хотите отменить этот заказ?");
     if (!confirmed) return;
-    await cancelOrder.mutateAsync(id);
+    cancelOrder.mutate(id);
   };
 
   const handlePrintBill = async () => {
     if (!id) return;
-    await printBill.mutateAsync(id);
-    alert("Чек отправлен на печать");
+    printBill.mutate(id, { onSuccess: () => alert("Чек отправлен на печать") });
   };
 
   const handleCloseOrder = async () => {
     if (!id) return;
     const confirmed = window.confirm("Вы уверены, что хотите закрыть этот заказ?");
     if (!confirmed) return;
-    await closeOrder.mutateAsync(id);
-    alert("Заказ закрыт");
+    closeOrder.mutate(id, { onSuccess: () => alert("Заказ закрыт") });
   };
 
   if (order.isLoading) return <div className="page-panel">Загрузка...</div>;
@@ -47,6 +56,9 @@ export function OrderDetailsPage() {
           <p>{[data.customer.firstName, data.customer.lastName].filter(Boolean).join(" ") || "—"}</p>
           <p>{data.customer.phone}</p>
           <p>{data.customer.email ?? ""}</p>
+          {data.orderType && <p>Тип: {data.orderType.name}</p>}
+          {addressText && <p>Адрес: {addressText}</p>}
+          {deliveryPoint?.comment && <p>Курьеру: {deliveryPoint.comment}</p>}
         </div>
         <div>
           <h2>iiko</h2>
@@ -54,6 +66,8 @@ export function OrderDetailsPage() {
           <p>POS ID: {data.iikoPosId ?? "—"}</p>
           <p>Correlation ID: {data.correlationId ?? "—"}</p>
           <p>Статус: <span className={`status ${data.status.toLowerCase()}`}>{data.status}</span></p>
+          {data.iikoStatus && <p>Статус в iiko: {data.iikoStatus}</p>}
+          {data.errorMessage && <p>Ошибка: {data.errorMessage}</p>}
         </div>
       </div>
       <table className="data-table">
@@ -70,6 +84,7 @@ export function OrderDetailsPage() {
         </tbody>
       </table>
       <div className="detail-total">Итого: {formatMoney(data.total)}</div>
+      {actionError && <p role="alert">Не удалось выполнить: {actionError.message}</p>}
       <div className="detail-actions">
         {canPrintBill && (
           <button

@@ -2,7 +2,8 @@ import { prisma } from "../lib/prisma.js";
 import { OrderStatus, Prisma } from "@prisma/client";
 import { IikoHttpClient } from "./IikoHttpClient.js";
 import { IikoAuthService } from "./IikoAuthService.js";
-import type { IikoOrderStatusRequest, IikoOrderStatusResponse, IikoOrderCancelRequest, IikoOrderCancelResponse, IikoPrintBillRequest, IikoPrintBillResponse, IikoCloseOrderRequest, IikoCloseOrderResponse } from "../types/iiko.js";
+import type { IikoOrderStatusRequest, IikoOrderStatusResponse, IikoOrderCancelRequest, IikoOrderCancelResponse, IikoPrintBillRequest, IikoPrintBillResponse, IikoCloseOrderRequest, IikoCloseOrderResponse, IikoCommandStatusResponse } from "../types/iiko.js";
+import { isDelivery } from "../lib/orderType.js";
 import { env } from "../lib/env.js";
 import type { FastifyBaseLogger } from "fastify";
 
@@ -14,7 +15,19 @@ export interface PrintBillOptions {
   iikoOrderId: string;
   organizationId: string;
   userId?: string;
+  /** Заказ — доставка, используем методы /deliveries/* */
+  delivery?: boolean;
 }
+
+/** Итог асинхронной команды iiko */
+interface CommandResult {
+  correlationId: string;
+  state: "Success" | "InProgress" | "Error";
+  errorInfo?: { message: string };
+}
+
+const COMMAND_POLL_ATTEMPTS = 10;
+const COMMAND_POLL_DELAY_MS = 1000;
 
 export interface PrintBillResult {
   success: boolean;
@@ -43,19 +56,52 @@ export class IikoOrderStatusService {
   }
 
   /**
+   * Команды /deliveries/* сразу возвращают только correlationId,
+   * поэтому результат узнаём через /commands/status
+   */
+  private async runDeliveryCommand(path: string, organizationId: string, orderId: string, event: string): Promise<CommandResult> {
+    let correlationId = "";
+    try {
+      ({ correlationId } = await this.client.post<{ correlationId: string }>(path, { organizationId, orderId }, event));
+    } catch (error) {
+      return { correlationId, state: "Error", errorInfo: { message: error instanceof Error ? error.message : String(error) } };
+    }
+
+    for (let attempt = 0; attempt < COMMAND_POLL_ATTEMPTS; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, COMMAND_POLL_DELAY_MS));
+      try {
+        const status = await this.client.post<IikoCommandStatusResponse>(
+          "/1/commands/status",
+          { organizationId, correlationId },
+          "iiko.command.status",
+          { logSuccess: false }
+        );
+        if (status.state === "Success") return { correlationId, state: "Success" };
+        if (status.state === "Error") {
+          return { correlationId, state: "Error", errorInfo: { message: status.exception?.message ?? status.errorReason ?? "iiko отклонил команду" } };
+        }
+      } catch (error) {
+        // Команда уже принята: сбой проверки не означает, что она не выполнена
+        this.log("warn", "Command status check failed", { correlationId, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    return { correlationId, state: "InProgress", errorInfo: { message: "iiko ещё выполняет команду, проверьте заказ через минуту" } };
+  }
+
+  /**
    * Check status of a single order via iiko API
    */
-  async checkOrderStatus(orderId: string, organizationId: string): Promise<IikoOrderStatusResponse | null> {
-    const request: IikoOrderStatusRequest = {
-      organizationIds: [organizationId],
-      orderIds: [orderId]
-    };
+  async checkOrderStatus(orderId: string, organizationId: string, delivery = false): Promise<IikoOrderStatusResponse | null> {
+    // /deliveries/by_id принимает одну организацию, /order/by_id — список
+    const request: IikoOrderStatusRequest | { organizationId: string; orderIds: string[] } = delivery
+      ? { organizationId, orderIds: [orderId] }
+      : { organizationIds: [organizationId], orderIds: [orderId] };
 
     console.log(`[CHECK_STATUS] Checking status for order ${orderId} in org ${organizationId}`);
 
     try {
       const response = await this.client.post<IikoOrderStatusResponse>(
-        "/1/order/by_id",
+        delivery ? "/1/deliveries/by_id" : "/1/order/by_id",
         request as unknown as Record<string, unknown>,
         "iiko.order.status.check",
         { logSuccess: false }
@@ -73,7 +119,12 @@ export class IikoOrderStatusService {
   /**
    * Cancel an order via iiko API
    */
-  async cancelOrder(orderId: string, organizationId: string): Promise<IikoOrderCancelResponse | null> {
+  async cancelOrder(orderId: string, organizationId: string, delivery = false): Promise<IikoOrderCancelResponse | null> {
+    if (delivery) {
+      const result = await this.runDeliveryCommand("/1/deliveries/cancel", organizationId, orderId, "iiko.delivery.cancel");
+      return { correlationId: result.correlationId, orderInfo: { id: orderId, cancelStatus: result.state, errorInfo: result.errorInfo } };
+    }
+
     const request: IikoOrderCancelRequest = {
       organizationId,
       orderId
@@ -117,6 +168,17 @@ export class IikoOrderStatusService {
 
     const { trigger, orderId, iikoOrderId, organizationId: orgId, userId } = options;
     const startTime = Date.now();
+
+    if (options.delivery) {
+      const result = await this.runDeliveryCommand("/1/deliveries/print_delivery_bill", orgId, iikoOrderId, "iiko.delivery.print_bill");
+      return {
+        success: result.state === "Success",
+        printStatus: result.state,
+        errorInfo: result.errorInfo,
+        response: { correlationId: result.correlationId },
+        durationMs: Date.now() - startTime
+      };
+    }
 
     const request: IikoPrintBillRequest = {
       organizationId: orgId,
@@ -201,7 +263,12 @@ export class IikoOrderStatusService {
   /**
    * Close an order via iiko API
    */
-  async closeOrder(orderId: string, organizationId: string): Promise<IikoCloseOrderResponse | null> {
+  async closeOrder(orderId: string, organizationId: string, delivery = false): Promise<IikoCloseOrderResponse | null> {
+    if (delivery) {
+      const result = await this.runDeliveryCommand("/1/deliveries/close", organizationId, orderId, "iiko.delivery.close");
+      return { correlationId: result.correlationId, orderInfo: { id: orderId, closeStatus: result.state, errorInfo: result.errorInfo } };
+    }
+
     const request: IikoCloseOrderRequest = {
       organizationId,
       orderId,
@@ -233,16 +300,9 @@ export class IikoOrderStatusService {
    * Update order status in database based on iiko response
    */
   async updateOrderStatus(orderId: string, iikoOrderId: string, organizationId: string): Promise<void> {
-    const response = await this.checkOrderStatus(iikoOrderId, organizationId);
-    
-    if (!response?.orders?.[0]) {
-      console.log(`No status info for order ${iikoOrderId}`);
-      return;
-    }
-
-    const iikoOrder = response.orders[0];
     const order = await prisma.order.findUnique({
-      where: { id: orderId }
+      where: { id: orderId },
+      include: { orderType: { select: { orderServiceType: true } } }
     });
 
     if (!order) {
@@ -250,10 +310,21 @@ export class IikoOrderStatusService {
       return;
     }
 
+    const delivery = isDelivery(order.orderType?.orderServiceType);
+    const response = await this.checkOrderStatus(iikoOrderId, organizationId, delivery);
+
+    if (!response?.orders?.[0]) {
+      console.log(`No status info for order ${iikoOrderId}`);
+      return;
+    }
+
+    const iikoOrder = response.orders[0];
+
     // Map iiko order status to our internal status
     // iiko status values: "New", "Bill", "Closed", "Deleted", etc.
     // creationStatus values: "Success", "InProgress", "Error"
-    const iikoStatus = iikoOrder.status as string | undefined;
+    // Статус заказа приходит во вложенном объекте order
+    const iikoStatus = iikoOrder.order?.status ?? iikoOrder.status;
     const creationStatus = iikoOrder.creationStatus as string | undefined;
     
     // First try to map from actual order status, fall back to creationStatus
@@ -262,7 +333,8 @@ export class IikoOrderStatusService {
     // Check if status changed to CREATED (was not CREATED before)
     const wasCreated = order.status === "CREATED";
     const isNowCreated = status === "CREATED";
-    const shouldTriggerPrintBill = isNowCreated && !wasCreated;
+    // Доставку не печатаем и не закрываем автоматически: её ещё нужно приготовить и отвезти
+    const shouldTriggerPrintBill = isNowCreated && !wasCreated && !delivery;
 
     // Also check if order became CLOSED
     const wasClosed = order.status === "CLOSED";
@@ -274,6 +346,9 @@ export class IikoOrderStatusService {
       data: {
         status,
         iikoStatus: iikoStatus ?? creationStatus,
+        ...(status === OrderStatus.FAILED
+          ? { errorMessage: iikoOrder.errorInfo?.message ?? iikoOrder.errorInfo?.description ?? "iiko creation status is Error" }
+          : {}),
         lastStatusCheckAt: new Date(),
         lastStatusResponse: response as unknown as Prisma.InputJsonValue
       }
@@ -480,7 +555,8 @@ export class IikoOrderStatusService {
     const statusMap: Record<string, OrderStatus> = {
       "Success": OrderStatus.CREATED,
       "InProgress": OrderStatus.SUBMITTING,
-      "Error": OrderStatus.FAILED
+      "Error": OrderStatus.FAILED,
+      "Cancelled": OrderStatus.CANCELLED
     };
 
     return statusMap[creationStatus] || OrderStatus.UNKNOWN;
@@ -502,6 +578,16 @@ export class IikoOrderStatusService {
       "Ready": OrderStatus.CREATED,      // Ready for pickup/delivery
       "Delivery": OrderStatus.CREATED,   // Out for delivery
       "Paid": OrderStatus.CREATED,       // Paid but not closed
+      // Статусы доставки
+      "Unconfirmed": OrderStatus.CREATED,
+      "WaitCooking": OrderStatus.CREATED,
+      "ReadyForCooking": OrderStatus.CREATED,
+      "CookingStarted": OrderStatus.CREATED,
+      "CookingCompleted": OrderStatus.CREATED,
+      "Waiting": OrderStatus.CREATED,
+      "OnWay": OrderStatus.CREATED,
+      "Delivered": OrderStatus.CREATED,
+      "Cancelled": OrderStatus.CANCELLED,
     };
 
     return statusMap[iikoStatus] ?? null;
