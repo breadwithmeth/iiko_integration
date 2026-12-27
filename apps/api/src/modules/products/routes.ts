@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { isInMenu } from "../../lib/menu.js";
 import { prisma } from "../../lib/prisma.js";
 
 const listQuerySchema = z.object({
@@ -42,7 +43,8 @@ export async function productRoutes(app: FastifyInstance) {
       items: items.map((product) => ({
         ...product,
         defaultSalePrice: Number(product.defaultSalePrice),
-        groupName: product.group?.name ?? null
+        groupName: product.group?.name ?? null,
+        inMenu: isInMenu(product)
       })),
       total,
       groups
@@ -55,6 +57,6 @@ export async function productRoutes(app: FastifyInstance) {
     if (!product) {
       return reply.code(404).send({ message: "Product not found" });
     }
-    return { ...product, defaultSalePrice: Number(product.defaultSalePrice), groupName: product.group?.name ?? null };
+    return { ...product, defaultSalePrice: Number(product.defaultSalePrice), groupName: product.group?.name ?? null, inMenu: isInMenu(product) };
   });
 }

@@ -40,7 +40,7 @@ describe("API routes", () => {
   });
 
   it("GET /api/products returns cached products", async () => {
-    prismaMock.product.findMany.mockResolvedValue([{ id: "p-db", productId: ids.productIikoId, name: "Судак", type: "DISH", defaultSalePrice: { toString: () => "3900" }, group: { name: "Рыба" }, deleted: false }]);
+    prismaMock.product.findMany.mockResolvedValue([{ id: "p-db", productId: ids.productIikoId, name: "Судак", type: "DISH", defaultSalePrice: { toString: () => "3900" }, group: { name: "Рыба" }, deleted: false }, { id: "p-2", name: "Фиш энд чипс", type: "DISH", defaultSalePrice: 4200, rawData: { defaultIncludedInMenu: false } }]);
     prismaMock.product.count.mockResolvedValue(1);
     prismaMock.productGroup.findMany.mockResolvedValue([{ groupId: "fish", name: "Рыба" }]);
     const app = await buildApp();
@@ -50,6 +50,7 @@ describe("API routes", () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json().items[0].name).toBe("Судак");
+    expect(response.json().items.map((item: { inMenu: boolean }) => item.inMenu)).toEqual([true, false]);
   });
 
   it("POST /api/iiko/sync/menu calls sync service", async () => {
@@ -110,6 +111,38 @@ describe("API routes", () => {
       expect(response.statusCode).toBe(200);
       expect(response.json().status).toBe("CREATED");
       expect(IikoHttpClient.prototype.post).toHaveBeenCalledTimes(1);
+    });
+
+it("POST /api/orders rejects dishes excluded from the iiko menu", async () => {
+      prismaMock.organization.findUnique.mockResolvedValue({ id: "org-db", iikoId: ids.organizationIikoId });
+      prismaMock.terminalGroup.findUnique.mockResolvedValue({ id: "tg-db", iikoId: ids.terminalGroupIikoId });
+      prismaMock.orderType.findUnique.mockResolvedValue({ id: "ot-db", iikoId: ids.orderTypeIikoId, name: "Обычный заказ", orderServiceType: "Common" });
+      prismaMock.paymentType.findUnique.mockResolvedValue({ id: "pt-db", iikoId: ids.paymentTypeIikoId, kind: "Cash" });
+      prismaMock.product.findMany.mockResolvedValue([
+        { id: "p-db", productId: ids.productIikoId, name: "Фиш энд чипс", type: "DISH", defaultSalePrice: 4200, rawData: { defaultIncludedInMenu: false } }
+      ]);
+      const post = vi.spyOn(IikoHttpClient.prototype, "post");
+      const app = await buildApp();
+      const token = app.jwt.sign({ sub: ids.userId, role: "OPERATOR", jti: "jti", name: "Оператор", email: "op@example.com" });
+
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/orders",
+        headers: { authorization: `Bearer ${token}` },
+        payload: {
+          organizationId: ids.organizationIikoId,
+          terminalGroupId: ids.terminalGroupIikoId,
+          orderTypeId: ids.orderTypeIikoId,
+          paymentTypeId: ids.paymentTypeIikoId,
+          paymentTypeKind: "Cash",
+          customer: { phone: "+7 777 123 45 67", firstName: "Сергей" },
+          items: [{ productId: ids.productIikoId, name: "Фиш энд чипс", price: 4200, amount: 1 }]
+        }
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(response.json().message).toContain("Исключено из меню в iiko: Фиш энд чипс");
+      expect(post).not.toHaveBeenCalled();
     });
 
 it("POST /api/orders rejects non‑DISH/GOODS product", async () => {

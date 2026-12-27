@@ -122,7 +122,8 @@ export class IikoNomenclatureService {
             rawData: product as Prisma.InputJsonObject,
             revision,
             modifiedAt: product.modifiedAt ? new Date(product.modifiedAt) : undefined,
-            deleted: false
+            // iiko отдаёт и удалённые позиции — с пометкой deleted
+            deleted: product.deleted === true
           },
           create: {
             productId: product.productId,
@@ -141,7 +142,8 @@ export class IikoNomenclatureService {
             modifiers: toJson(product.modifiers),
             rawData: product as Prisma.InputJsonObject,
             revision,
-            modifiedAt: product.modifiedAt ? new Date(product.modifiedAt) : undefined
+            modifiedAt: product.modifiedAt ? new Date(product.modifiedAt) : undefined,
+            deleted: product.deleted === true
           }
         });
         synced += 1;

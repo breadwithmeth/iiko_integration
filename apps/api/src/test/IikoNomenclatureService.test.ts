@@ -59,6 +59,22 @@ describe("IikoNomenclatureService", () => {
       })
     );
   });
+
+  it("keeps the deleted flag sent by iiko", async () => {
+    prismaMock.product.upsert.mockClear();
+    prismaMock.organization.findUnique.mockResolvedValue({ id: "org-db", iikoId: "org-iiko" });
+    const client = {
+      post: vi
+        .fn()
+        .mockResolvedValueOnce({ groups: [] })
+        .mockResolvedValueOnce({ totalCount: 2, items: [{ ...product(0), deleted: true }, { ...product(1), deleted: false }] })
+    };
+
+    await new IikoNomenclatureService(client as never).syncMenu("org-iiko", 100);
+
+    const saved = prismaMock.product.upsert.mock.calls.map(([args]) => [args.update.deleted, args.create.deleted]);
+    expect(saved).toEqual([[true, true], [false, false]]);
+  });
 });
 
 function product(index: number) {

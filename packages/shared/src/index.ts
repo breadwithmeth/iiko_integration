@@ -61,6 +61,8 @@ export interface ProductDto {
   defaultSalePrice: number;
   imageUrl?: string | null;
   deleted: boolean;
+  /** false — блюдо исключено из меню в iiko, заказ с ним касса отклонит */
+  inMenu?: boolean;
   productSizeId?: string | null;
   rawData?: unknown;
 }

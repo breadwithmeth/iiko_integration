@@ -23,10 +23,13 @@ export class IikoHttpError extends Error {
 }
 
 export class IikoHttpClient {
-  constructor(private readonly auth: IikoAuthService) {}
+  constructor(
+    private readonly auth: IikoAuthService,
+    private readonly defaultOptions?: IikoRequestOptions
+  ) {}
 
   async post<T>(path: string, body: JsonObject, event: string, options?: IikoRequestOptions): Promise<T> {
-    return this.request<T>("POST", path, body, event, options);
+    return this.request<T>("POST", path, body, event, { ...this.defaultOptions, ...options });
   }
 
   private async request<T>(method: string, path: string, body: JsonObject, event: string, options?: IikoRequestOptions): Promise<T> {
@@ -50,7 +53,7 @@ export class IikoHttpClient {
 
       // Успешные ответы логируем только для "важных" событий (по умолчанию),
       // чтобы рутинные вызовы не раздували таблицу лога. Ошибки — всегда.
-      if (response.ok || options?.logSuccess !== false) {
+      if (!response.ok || options?.logSuccess !== false) {
         await prisma.iikoApiLog.create({
           data: {
             event,

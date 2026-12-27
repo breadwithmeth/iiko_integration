@@ -1,7 +1,7 @@
 import { KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCcw, Search } from "lucide-react";
 import type { ProductDto } from "@iiko-call-center/shared";
-import { isValidDishOrGoods } from "../utils/product";
+import { isExcludedFromMenu, isValidDishOrGoods } from "../utils/product";
 import { ApiError, formatMoney } from "../api/client";
 import { useCreateOrder, useOrder, useOrderTypes, useOrganizations, usePaymentTypes, useProducts, useSyncMenu, useTerminalGroups, useSyncDirectories } from "../api/hooks";
 import { CartPanel } from "../components/CartPanel";
@@ -52,6 +52,8 @@ export function NewOrderPage() {
   }, [organizationId, organizations.data]);
 
   useEffect(() => {
+    // Касса могла пропасть из iiko, пока форма открыта
+    if (terminalGroupId && terminalGroups.data && !terminalGroups.data.some((item) => item.iikoId === terminalGroupId)) setTerminalGroupId("");
     if (!terminalGroupId && terminalGroups.data?.length === 1) setTerminalGroupId(terminalGroups.data[0].iikoId);
     if (!orderTypeId && availableOrderTypes.length) {
       setOrderTypeId((availableOrderTypes.find((item) => item.orderServiceType === "Common") ?? availableOrderTypes[0]).iikoId);
@@ -79,6 +81,7 @@ export function NewOrderPage() {
   const canSubmit = Boolean(organizationId && terminalGroupId && orderTypeId && paymentTypeId && customer.phone && customer.firstName.trim() && (!isCourier || address.line1.trim()) && items.length && !createOrder.isPending);
 
   function addProduct(product: ProductDto) {
+    if (isExcludedFromMenu(product)) return;
     add({
       productId: product.productId,
       productSizeId: product.productSizeId,
@@ -187,10 +190,11 @@ export function NewOrderPage() {
 
         <div className="product-list">
           {productItems.map((product, index) => (
-            <button key={product.id} className={index === selectedIndex ? "product-row selected" : "product-row"} onClick={() => addProduct(product)}>
+            <button key={product.id} className={`product-row${index === selectedIndex ? " selected" : ""}${isExcludedFromMenu(product) ? " excluded" : ""}`} disabled={isExcludedFromMenu(product)} onClick={() => addProduct(product)}>
               <div className="product-image">{product.imageUrl ? <img src={product.imageUrl} alt="" /> : <span>{product.name.slice(0, 1)}</span>}</div>
               <div className="product-main">
                 <strong>{product.name}</strong>
+                {isExcludedFromMenu(product) && <em className="excluded-label">Исключено из меню в iiko</em>}
                 <span>{product.groupName ?? "Без категории"} · арт. {product.article || "—"} · код {product.code || "—"}</span>
               </div>
               <div className="product-price">{formatMoney(product.defaultSalePrice)}</div>

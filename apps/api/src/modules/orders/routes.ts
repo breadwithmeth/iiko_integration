@@ -1,6 +1,7 @@
 import { Prisma, OrderStatus } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { isInMenu } from "../../lib/menu.js";
 import { calculateTotal } from "../../lib/money.js";
 import { isCourierDelivery, isDelivery, isSupportedOrderType } from "../../lib/orderType.js";
 import { normalizePhone } from "../../lib/phone.js";
@@ -138,6 +139,11 @@ export async function orderRoutes(app: FastifyInstance) {
 	    .code(400)
 	    .send({ message: "One or more ordered products are not DISH/GOODS or have zero price" });
 	}
+
+    const excluded = products.filter((product) => !isInMenu(product));
+    if (excluded.length) {
+      return reply.code(400).send({ message: `Исключено из меню в iiko: ${excluded.map((product) => product.name).join(", ")}. Уберите из заказа` });
+    }
 
     const phone = normalizePhone(input.customer.phone);
     if (delivery && !/^\+\d{8,}$/.test(phone)) {

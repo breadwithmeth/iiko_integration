@@ -3,6 +3,9 @@ import type { CreateOrderInput, ProductDto } from "@iiko-call-center/shared";
 import { api } from "./client";
 import type { AuthUser } from "../stores/authStore";
 
+/** Сервер сам синхронизируется с iiko; открытая форма подхватывает изменения */
+const DIRECTORY_REFRESH_MS = 2 * 60 * 1000;
+
 export interface DirectoryItem {
   id: string;
   iikoId: string;
@@ -30,6 +33,7 @@ export function useTerminalGroups(organizationId?: string) {
   return useQuery({
     queryKey: ["terminal-groups", organizationId],
     queryFn: () => api<DirectoryItem[]>(`/api/iiko/terminal-groups${organizationId ? `?organizationId=${organizationId}` : ""}`),
+    refetchInterval: DIRECTORY_REFRESH_MS,
     enabled: Boolean(organizationId)
   });
 }
@@ -55,7 +59,8 @@ export function useProducts(search: string, category?: string, page = 1) {
   if (category) params.set("category", category);
   return useQuery({
     queryKey: ["products", search, category, page],
-    queryFn: () => api<{ items: ProductDto[]; total: number; groups: Array<{ groupId: string; name: string }> }>(`/api/products?${params.toString()}`)
+    queryFn: () => api<{ items: ProductDto[]; total: number; groups: Array<{ groupId: string; name: string }> }>(`/api/products?${params.toString()}`),
+    refetchInterval: DIRECTORY_REFRESH_MS
   });
 }
 

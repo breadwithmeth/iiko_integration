@@ -5,3 +5,6 @@ import type { ProductDto } from "@iiko-call-center/shared";
  */
 export const isValidDishOrGoods = (product: ProductDto): boolean =>
   (product.type === "DISH" || product.type === "GOODS") && product.defaultSalePrice > 0;
+
+/** Блюдо исключено из меню в iiko: касса отклонит заказ с ним */
+export const isExcludedFromMenu = (product: ProductDto): boolean => product.inMenu === false;

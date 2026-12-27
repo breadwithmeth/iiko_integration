@@ -14,6 +14,8 @@ const envSchema = z.object({
   IIKO_ORGANIZATION_ID: z.string().optional().default(""),
   IIKO_TERMINAL_GROUP_ID: z.string().optional().default(""),
   ORDER_STATUS_CHECK_INTERVAL_MINUTES: z.coerce.number().optional().default(5),
+  /** Как часто обновлять кассы и меню из iiko; 0 — выключить */
+  IIKO_SYNC_INTERVAL_MINUTES: z.coerce.number().min(0).optional().default(15),
   /** Заказы старше этого возраста (в часах) не опрашиваются — защита от бесконечного polling */
   ORDER_STATUS_MAX_AGE_HOURS: z.coerce.number().optional().default(24),
   /** Сколько дней хранить записи IikoApiLog (старее удаляются фоновой задачей) */
